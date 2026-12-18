@@ -1,45 +1,67 @@
 const express = require("express");
 const cors = require("cors");
-const crypto = require("crypto");
+const { buildArrangement } = require("./engine");
+const { renderChunk } = require("./mixer");
 
 const app = express();
-app.use(express.json());
-app.use(cors({ origin: process.env.ALLOWED_ORIGIN || true }));
-
 const PORT = process.env.PORT || 3000;
-const API_BASE = "https://chills-audio-api.onrender.com";
-const chunkCache = new Map(); // swap for Redis/disk/R2 in prod
 
-function parseSeed(seedId = "") {
-  const parts = String(seedId).split("-");
-  const mode = (parts[0] || "edm").toLowerCase();
-  const raw = parseInt(parts[1], 36) || 123456;
-  const synth = (parts[2] || "anthem").toLowerCase();
-  return { mode, raw, synth };
-}
+const allowedOrigins = (process.env.ALLOWED_ORIGIN || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 
-app.get("/health", (req, res) => res.status(200).json({ ok: true }));
+app.use(express.json({ limit: "64kb" }));
+app.use(
+  cors({
+    origin(origin, cb) {
+      if (!origin || !allowedOrigins.length || allowedOrigins.includes(origin)) {
+        return cb(null, true);
+      }
+      return cb(new Error("Not allowed by CORS"));
+    }
+  })
+);
+
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, service: "chills-audio-api" });
+});
 
 app.post("/api/render-chunk", async (req, res) => {
   const { seedId, chunkIndex = 0 } = req.body || {};
-  if (!seedId) return res.status(400).json({ error: "seedId is required" });
-
-  const key = `${seedId}:${chunkIndex}`;
-  if (chunkCache.has(key)) {
-    const cached = chunkCache.get(key);
-    res.set("Content-Type", cached.mime);
-    return res.send(cached.buf);
+  if (!seedId || typeof seedId !== "string") {
+    return res.status(400).json({ error: "seedId is required" });
   }
 
-  const parsed = parseSeed(seedId);
-  // TODO: run deterministic bar mixer + ffmpeg/opus encode using private sound-samples/
-  // Placeholder response until your PCM mixer is hooked up:
-  return res.status(501).json({
-    error: "Connect PCM mixer + encoder here",
-    seedId,
-    chunkIndex,
-    parsed
-  });
+  const safeIndex = Number.isInteger(chunkIndex) && chunkIndex >= 0 ? chunkIndex : 0;
+
+  try {
+    const plan = buildArrangement(seedId.trim());
+    const { buffer, mime } = await renderChunk(plan.seedId, safeIndex);
+
+    res.set({
+      "Content-Type": mime,
+      "Cache-Control": "public, max-age=3600",
+      "X-Track-Name": encodeURIComponent(plan.name),
+      "X-Track-Mode": plan.mode,
+      "X-Track-Bpm": String(plan.bpm),
+      "X-Chunk-Index": String(safeIndex)
+    });
+
+    return res.status(200).send(buffer);
+  } catch (err) {
+    console.error("render-chunk error:", err);
+    return res.status(500).json({ error: "Failed to render audio chunk" });
+  }
 });
 
-app.listen(PORT, () => console.log(`Audio API listening on ${PORT}`));
+app.use((err, req, res, next) => {
+  if (err && err.message === "Not allowed by CORS") {
+    return res.status(403).json({ error: "Origin not allowed" });
+  }
+  return next(err);
+});
+
+app.listen(PORT, () => {
+  console.log(`chills-audio-api listening on port ${PORT}`);
+});
