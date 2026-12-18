@@ -1,0 +1,82 @@
+{
+ "kick": [
+  "drums/kick/kick-01.wav"
+ ],
+ "snare": [
+  "drums/snare/02_clicky_acoustic.wav",
+  "drums/snare/03_verby.wav",
+  "drums/snare/04_crispy.wav",
+  "drums/snare/05_treble-heavy.wav",
+  "drums/snare/06_clean.wav",
+  "drums/snare/07_low_acoustic.wav",
+  "drums/snare/08_smooth_acoustic.wav",
+  "drums/snare/09_sizzle_steel.wav",
+  "drums/snare/trap_snare_1_c.wav"
+ ],
+ "clap": [
+  "drums/clap/natural_hand_clap_clap.wav",
+  "drums/clap/rap-clap-trimmed.wav",
+  "drums/clap/tr-808_clap.wav",
+  "drums/clap/tr-909_clap.wav",
+  "drums/clap/trap-clap-trimmed.wav"
+ ],
+ "closed": [
+  "drums/hats/trimmed hi-hats/hihat-hiphop-closed-trimmed.wav",
+  "drums/hats/trimmed hi-hats/hihat-light-closed-trimmed.wav",
+  "drums/hats/trimmed hi-hats/hihat-nice-closed-trimmed.wav",
+  "drums/hats/trimmed hi-hats/hihat-original-closed-trimmed.wav"
+ ],
+ "open": [
+  "drums/hats/trimmed open hi-hats/openhat-80s-crisp-trimmed.wav",
+  "drums/hats/trimmed open hi-hats/openhat-dry-a-trimmed.wav",
+  "drums/hats/trimmed open hi-hats/openhat-focused-trimmed.wav",
+  "drums/hats/trimmed open hi-hats/openhat-natural-asharp-trimmed.wav",
+  "drums/hats/trimmed open hi-hats/openhat-natural-g-trimmed.wav",
+  "drums/hats/trimmed open hi-hats/openhat-subtle-reverb-trimmed.wav"
+ ],
+ "shaker": [
+  "drums/shaker/shaker-2000s-natural-trimmed.wav",
+  "drums/shaker/shaker-acoustic-triple-trimmed.wav",
+  "drums/shaker/shaker-oldschool-rap-trimmed.wav"
+ ],
+ "reverb": [
+  "reverb/Block Inside.wav",
+  "reverb/Bottle Hall.wav",
+  "reverb/Cement Blocks 1.wav",
+  "reverb/Cement Blocks 2.wav",
+  "reverb/Chateau de Logne, Outside.wav",
+  "reverb/Conic Long Echo Hall.wav",
+  "reverb/Deep Space.wav",
+  "reverb/Derlon Sanctuary.wav",
+  "reverb/Direct Cabinet N1.wav",
+  "reverb/Direct Cabinet N2.wav",
+  "reverb/Direct Cabinet N3.wav",
+  "reverb/Direct Cabinet N4.wav",
+  "reverb/Five Columns Long.wav",
+  "reverb/Five Columns.wav",
+  "reverb/French 18th Century Salon.wav",
+  "reverb/Going Home.wav",
+  "reverb/Greek 7 Echo Hall.wav",
+  "reverb/Highly Damped Large Room.wav",
+  "reverb/In The Silo Revised.wav",
+  "reverb/In The Silo.wav",
+  "reverb/Large Bottle Hall.wav",
+  "reverb/Large Long Echo Hall.wav",
+  "reverb/Large Wide Echo Hall.wav",
+  "reverb/Masonic Lodge.wav",
+  "reverb/Musikvereinsaal.wav",
+  "reverb/Narrow Bumpy Space.wav",
+  "reverb/Nice Drum Room.wav",
+  "reverb/On a Star.wav",
+  "reverb/Parking Garage.wav",
+  "reverb/Rays.wav",
+  "reverb/Right Glass Triangle.wav",
+  "reverb/Ruby Room.wav",
+  "reverb/Scala Milan Opera Hall.wav",
+  "reverb/Small Drum Room.wav",
+  "reverb/Small Prehistoric Cave.wav",
+  "reverb/St Nicolaes Church.wav",
+  "reverb/Trig Room.wav",
+  "reverb/Vocal Duo.wav"
+ ]
+}
