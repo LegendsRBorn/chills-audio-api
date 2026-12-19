@@ -1,10 +1,11 @@
 const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
+const { buildArrangement } = require("./engine");
 
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
-const CHUNK_SECONDS = 6; // ~2-3 bars depending on BPM
+const CHUNK_SECONDS = 6;
 const MAX_CACHE_ITEMS = 64;
 
 const SAMPLES_ROOT = path.join(__dirname, "sound-samples");
@@ -18,7 +19,6 @@ function resolveFfmpeg() {
   if (ffmpegChecked) return resolvedFfmpegPath;
   ffmpegChecked = true;
   try {
-    // Optional: npm install ffmpeg-static if you don't want system ffmpeg
     const pkg = require("ffmpeg-static");
     if (pkg && fs.existsSync(pkg)) {
       resolvedFfmpegPath = pkg;
@@ -42,23 +42,6 @@ function createSeededRng(seedStr) {
   };
 }
 
-function parseSeedId(seedId = "") {
-  const parts = String(seedId).split("-");
-  const mode = (parts[0] || "edm").toLowerCase();
-  const raw = parseInt(parts[1], 36) || 123456;
-  const synth = (parts[2] || "anthem").toLowerCase();
-  const bpmMap = {
-    edm: 128,
-    lift: 144,
-    phonk: 132,
-    afro: 112,
-    synthwave: 108,
-    techno: 132,
-    focus: 94
-  };
-  return { mode, raw, synth, bpm: bpmMap[mode] || 128 };
-}
-
 function listWavFiles(subDir) {
   const dir = path.join(SAMPLES_ROOT, subDir);
   if (!fs.existsSync(dir)) return [];
@@ -74,7 +57,6 @@ function listWavFiles(subDir) {
   return results;
 }
 
-// Minimal PCM WAV decoder (supports 16-bit PCM; returns stereo Float32Arrays)
 function decodeWav(filePath) {
   if (wavCache.has(filePath)) return wavCache.get(filePath);
   const buf = fs.readFileSync(filePath);
@@ -108,13 +90,12 @@ function decodeWav(filePath) {
 
   if (dataOffset < 0 || audioFormat !== 1 || bitsPerSample !== 16) return null;
 
-  const bytesPerSample = 2;
-  const totalFrames = Math.floor(dataSize / (bytesPerSample * numChannels));
+  const totalFrames = Math.floor(dataSize / (2 * numChannels));
   const left = new Float32Array(totalFrames);
   const right = new Float32Array(totalFrames);
 
   for (let i = 0; i < totalFrames; i++) {
-    const base = dataOffset + i * bytesPerSample * numChannels;
+    const base = dataOffset + i * 2 * numChannels;
     const l = buf.readInt16LE(base) / 32768;
     const r = numChannels > 1 ? buf.readInt16LE(base + 2) / 32768 : l;
     left[i] = l;
@@ -129,17 +110,13 @@ function decodeWav(filePath) {
 function mixSample(mixL, mixR, wav, startFrame, gain = 0.8, rate = 1.0) {
   if (!wav) return;
   const ratio = (wav.sampleRate / SAMPLE_RATE) * rate;
-  const maxFrames = mixL.length;
   let srcPos = 0;
-
-  for (let i = startFrame; i < maxFrames; i++) {
+  for (let i = startFrame; i < mixL.length; i++) {
     const idx = Math.floor(srcPos);
     if (idx >= wav.left.length - 1) break;
     const frac = srcPos - idx;
-    const l = wav.left[idx] * (1 - frac) + wav.left[idx + 1] * frac;
-    const r = wav.right[idx] * (1 - frac) + wav.right[idx + 1] * frac;
-    mixL[i] += l * gain;
-    mixR[i] += r * gain;
+    mixL[i] += (wav.left[idx] * (1 - frac) + wav.left[idx + 1] * frac) * gain;
+    mixR[i] += (wav.right[idx] * (1 - frac) + wav.right[idx + 1] * frac) * gain;
     srcPos += ratio;
   }
 }
@@ -149,9 +126,8 @@ function mixSynthKick(mixL, mixR, startFrame, gain = 0.85, pitchStart = 155, pit
   for (let i = 0; i < durFrames && startFrame + i < mixL.length; i++) {
     const p = i / durFrames;
     const freq = pitchStart * Math.pow(pitchEnd / pitchStart, Math.min(1, p * 2.5));
-    const phase = (2 * Math.PI * freq * i) / SAMPLE_RATE;
     const env = Math.pow(1 - p, 2.2);
-    const s = Math.sin(phase) * env * gain;
+    const s = Math.sin((2 * Math.PI * freq * i) / SAMPLE_RATE) * env * gain;
     mixL[startFrame + i] += s;
     mixR[startFrame + i] += s;
   }
@@ -163,10 +139,44 @@ function mixSynthTone(mixL, mixR, startFrame, durFrames, freq, gain = 0.14, pan 
   for (let i = 0; i < durFrames && startFrame + i < mixL.length; i++) {
     const p = i / durFrames;
     const env = Math.sin(Math.min(1, p * 8) * (Math.PI / 2)) * (1 - p);
-    const saw = 2 * ((freq * i / SAMPLE_RATE) % 1) - 1;
+    const saw = 2 * (((freq * i) / SAMPLE_RATE) % 1) - 1;
     const s = saw * env * gain;
     mixL[startFrame + i] += s * panL;
     mixR[startFrame + i] += s * panR;
+  }
+}
+
+function applyDjDsp(mixL, mixR, { filterCutoff = 1, fxMode = "none" }) {
+  const totalFrames = mixL.length;
+
+  if (fxMode === "echo") {
+    const delaySamples = Math.floor(SAMPLE_RATE * 0.375);
+    const feedback = 0.42;
+    for (let i = delaySamples; i < totalFrames; i++) {
+      mixL[i] += mixL[i - delaySamples] * feedback;
+      mixR[i] += mixR[i - delaySamples] * feedback;
+    }
+  }
+
+  if (fxMode === "crush") {
+    const levels = 32;
+    for (let i = 0; i < totalFrames; i++) {
+      mixL[i] = Math.round(mixL[i] * levels) / levels;
+      mixR[i] = Math.round(mixR[i] * levels) / levels;
+    }
+  }
+
+  if (filterCutoff < 0.99 || fxMode === "tape") {
+    const cutoff = fxMode === "tape" ? Math.min(filterCutoff, 0.55) : filterCutoff;
+    const alpha = Math.min(0.95, Math.max(0.04, cutoff * cutoff * 0.85 + 0.04));
+    let lpL = 0;
+    let lpR = 0;
+    for (let i = 0; i < totalFrames; i++) {
+      lpL += alpha * (mixL[i] - lpL);
+      lpR += alpha * (mixR[i] - lpR);
+      mixL[i] = lpL;
+      mixR[i] = lpR;
+    }
   }
 }
 
@@ -180,7 +190,7 @@ function floatToWavBuffer(mixL, mixR) {
   out.write("WAVE", 8);
   out.write("fmt ", 12);
   out.writeUInt32LE(16, 16);
-  out.writeUInt16LE(1, 20); // PCM
+  out.writeUInt16LE(1, 20);
   out.writeUInt16LE(CHANNELS, 22);
   out.writeUInt32LE(SAMPLE_RATE, 24);
   out.writeUInt32LE(SAMPLE_RATE * CHANNELS * 2, 28);
@@ -202,31 +212,21 @@ function encodeWavToOpus(wavBuffer) {
   return new Promise((resolve) => {
     const bin = resolveFfmpeg();
     const args = [
-      "-hide_banner",
-      "-loglevel", "error",
-      "-f", "wav",
-      "-i", "pipe:0",
-      "-c:a", "libopus",
-      "-b:a", "96k",
-      "-vbr", "on",
-      "-f", "ogg",
-      "pipe:1"
+      "-hide_banner", "-loglevel", "error",
+      "-f", "wav", "-i", "pipe:0",
+      "-c:a", "libopus", "-b:a", "96k", "-vbr", "on",
+      "-f", "ogg", "pipe:1"
     ];
-
     const proc = spawn(bin, args);
     const chunks = [];
     let failed = false;
 
     proc.stdout.on("data", (d) => chunks.push(d));
-    proc.on("error", () => {
-      failed = true;
-      resolve(null);
-    });
+    proc.on("error", () => { failed = true; resolve(null); });
     proc.on("close", (code) => {
       if (failed || code !== 0 || !chunks.length) return resolve(null);
       resolve(Buffer.concat(chunks));
     });
-
     proc.stdin.on("error", () => {});
     proc.stdin.end(wavBuffer);
   });
@@ -236,18 +236,24 @@ function cacheSet(key, value) {
   if (chunkCache.has(key)) chunkCache.delete(key);
   chunkCache.set(key, value);
   if (chunkCache.size > MAX_CACHE_ITEMS) {
-    const oldestKey = chunkCache.keys().next().value;
-    chunkCache.delete(oldestKey);
+    const oldest = chunkCache.keys().next().value;
+    chunkCache.delete(oldest);
   }
 }
 
-async function renderChunk(seedId, chunkIndex = 0) {
+async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   const safeIndex = Math.max(0, Number(chunkIndex) || 0);
-  const cacheKey = `${seedId}:${safeIndex}`;
+  const fx = (opts && opts.fx) || {};
+  const deck = (opts && opts.deck) || {};
+  const tempoScale = Math.min(1.25, Math.max(0.8, Number(deck.tempoScale) || 1));
+  const filterCutoff = Math.min(1, Math.max(0.1, Number(fx.filter) ?? 1));
+  const fxMode = String(fx.mode || "none");
+
+  const cacheKey = `${seedId}:${safeIndex}:${tempoScale.toFixed(2)}:${filterCutoff.toFixed(2)}:${fxMode}`;
   if (chunkCache.has(cacheKey)) return chunkCache.get(cacheKey);
 
-  const meta = parseSeedId(seedId);
-  const rng = createSeededRng(`${seedId}:${safeIndex}`);
+  const plan = buildArrangement(seedId);
+  const rng = createSeededRng(`${plan.seedId}:${safeIndex}`);
 
   const kicks = listWavFiles("drums/kick").map(decodeWav).filter(Boolean);
   const snares = listWavFiles("drums/snare").map(decodeWav).filter(Boolean);
@@ -258,53 +264,55 @@ async function renderChunk(seedId, chunkIndex = 0) {
   const mixL = new Float32Array(totalFrames);
   const mixR = new Float32Array(totalFrames);
 
-  const stepSec = 60 / meta.bpm / 4;
-  const stepsInChunk = Math.floor(CHUNK_SECONDS / stepSec);
-  const scaleSemis = meta.mode === "phonk" ? [0, 1, 3, 5, 7, 8, 10] : [0, 2, 3, 5, 7, 8, 10];
-  const rootMidi = 45 + (meta.raw % 7);
+  const stepSec = plan.stepSec / tempoScale;
+  const stepsInChunk = Math.max(1, Math.floor(CHUNK_SECONDS / stepSec));
+  const startStep = safeIndex * stepsInChunk;
 
   for (let s = 0; s < stepsInChunk; s++) {
-    const t = s * stepSec;
-    const frame = Math.floor(t * SAMPLE_RATE);
-    const barStep = (s + safeIndex * stepsInChunk) % 16;
+    const gStep = startStep + s;
+    const barIdx = Math.floor(gStep / 16) % plan.bars.length;
+    const barInfo = plan.bars[barIdx];
+    const barStep = gStep & 15;
+    const frame = Math.floor(s * stepSec * SAMPLE_RATE);
 
-    // Four-on-the-floor for EDM/Techno, syncopated for Trap/Phonk/Afro
-    const isKick =
-      meta.mode === "edm" || meta.mode === "techno"
-        ? barStep % 4 === 0
-        : [0, 6, 10, 14].includes(barStep);
+    const isBeat = barInfo.section === "hook" || barInfo.section === "verse";
+    const kickSteps = barInfo.section === "hook" ? plan.kickPair.hook : plan.kickPair.verse;
 
-    if (isKick) {
-      if (kicks.length) mixSample(mixL, mixR, kicks[meta.raw % kicks.length], frame, 0.88);
+    if (isBeat && kickSteps.includes(barStep)) {
+      if (kicks.length) mixSample(mixL, mixR, kicks[plan.raw % kicks.length], frame, 0.88 * Math.min(1.2, plan.punch));
       else mixSynthKick(mixL, mixR, frame, 0.85);
     }
 
-    if (barStep === 4 || barStep === 12) {
-      if (snares.length) mixSample(mixL, mixR, snares[(meta.raw + safeIndex) % snares.length], frame, 0.55);
+    if (isBeat && Array.isArray(plan.snares) && plan.snares.includes(barStep)) {
+      if (snares.length) mixSample(mixL, mixR, snares[(plan.raw + safeIndex) % snares.length], frame, 0.55);
     }
 
-    if (barStep % 2 === 0 && hats.length) {
+    if (isBeat && barStep % 2 === 0 && hats.length) {
       mixSample(mixL, mixR, hats[safeIndex % hats.length], frame, 0.25);
     }
 
-    // Hook/cowbell/synth accent
-    if (barStep % 2 === 0 || (meta.mode === "phonk" && rng() > 0.45)) {
-      const deg = scaleSemis[Math.floor(rng() * scaleSemis.length)];
-      const midi = rootMidi + deg + (meta.mode === "phonk" ? 24 : 12);
-      const freq = 440 * Math.pow(2, (midi - 69) / 12);
-
-      if (meta.mode === "phonk" && cowbells.length) {
-        const rate = Math.pow(2, (midi - 66) / 12);
-        mixSample(mixL, mixR, cowbells[0], frame, 0.55, rate);
-      } else {
-        const durFrames = Math.floor(stepSec * 1.4 * SAMPLE_RATE);
-        const pan = (rng() * 2 - 1) * 0.65;
-        mixSynthTone(mixL, mixR, frame, durFrames, freq, 0.14, pan);
+    const chord = plan.chords[barIdx % plan.chords.length];
+    const motifNotes = plan.motif[barIdx % plan.motif.length] || [];
+    for (const n of motifNotes) {
+      if (n.s === barStep) {
+        const freq = 440 * Math.pow(2, (n.midi - 69) / 12);
+        if (plan.mode === "phonk" && cowbells.length) {
+          mixSample(mixL, mixR, cowbells[0], frame, 0.55, Math.pow(2, (n.midi - 66) / 12));
+        } else {
+          const durFrames = Math.floor(n.l * stepSec * SAMPLE_RATE);
+          mixSynthTone(mixL, mixR, frame, durFrames, freq, 0.14, (rng() * 2 - 1) * 0.65);
+        }
       }
+    }
+
+    if (barStep === 0 && chord) {
+      const bassFreq = 440 * Math.pow(2, (chord.base - 69) / 12);
+      mixSynthTone(mixL, mixR, frame, Math.floor(stepSec * 12 * SAMPLE_RATE), bassFreq, 0.12, 0);
     }
   }
 
-  // Short edge fades so adjacent chunks splice cleanly
+  applyDjDsp(mixL, mixR, { filterCutoff, fxMode });
+
   const fadeFrames = Math.floor(SAMPLE_RATE * 0.015);
   for (let i = 0; i < fadeFrames && i < totalFrames; i++) {
     const gIn = i / fadeFrames;
@@ -317,7 +325,6 @@ async function renderChunk(seedId, chunkIndex = 0) {
 
   const wavBuf = floatToWavBuffer(mixL, mixR);
   const opusBuf = await encodeWavToOpus(wavBuf);
-
   const result = opusBuf
     ? { buffer: opusBuf, mime: "audio/ogg" }
     : { buffer: wavBuf, mime: "audio/wav" };
