@@ -38,7 +38,7 @@ app.post("/api/render-chunk", async (req, res) => {
 
     // Pick a random/deterministic backend DJ trick per chunk or transition
     const requestedTrick = typeof fx.trick === "string" ? fx.trick.toLowerCase() : "";
-    const activeTrick = (safeIndex === 0 || autoTrick)
+    const activeTrick = (safeIndex === 0 && autoTrick !== false) || req.body?.forceTrick
       ? pickRandomTrick(plan.seedId, safeIndex, requestedTrick)
       : "none";
     const nextTrick = pickRandomTrick(plan.seedId, safeIndex + 1);
