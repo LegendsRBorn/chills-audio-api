@@ -23,22 +23,24 @@ app.post("/api/render-chunk", async (req, res) => {
       chunkIndex = 0,
       fx = {},
       deck = {},
-      autoTrick = true
+      autoTrick = false,
+      forceTrick = false
     } = req.body || {};
 
     if (!seedId || typeof seedId !== "string") {
       return res.status(400).json({ error: "seedId is required" });
     }
 
-    const safeIndex = Number.isInteger(Number(chunkIndex)) && Number(chunkIndex) >= 0
-      ? Number(chunkIndex)
+    const parsedIndex = Number(chunkIndex);
+    const safeIndex = Number.isInteger(parsedIndex) && parsedIndex >= 0
+      ? parsedIndex
       : 0;
 
     const plan = buildArrangement(seedId.trim());
-
-    // Pick a random/deterministic backend DJ trick per chunk or transition
     const requestedTrick = typeof fx.trick === "string" ? fx.trick.toLowerCase() : "";
-    const activeTrick = (safeIndex === 0 && autoTrick !== false) || req.body?.forceTrick
+
+    // Pick a random/deterministic backend DJ trick only on track start or explicit force
+    const activeTrick = (forceTrick || (safeIndex === 0 && Boolean(autoTrick)))
       ? pickRandomTrick(plan.seedId, safeIndex, requestedTrick)
       : "none";
     const nextTrick = pickRandomTrick(plan.seedId, safeIndex + 1);
