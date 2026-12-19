@@ -2,10 +2,11 @@ const fs = require("fs");
 const path = require("path");
 const { spawn } = require("child_process");
 const { buildArrangement } = require("./engine");
+const { applyBackendDjTrick } = require("./djTricks");
 
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
-const CHUNK_SECONDS = 6;
+const TARGET_CHUNK_SECONDS = 6;
 const MAX_CACHE_ITEMS = 64;
 
 const SAMPLES_ROOT = path.join(__dirname, "sound-samples");
@@ -180,6 +181,23 @@ function applyDjDsp(mixL, mixR, { filterCutoff = 1, fxMode = "none" }) {
   }
 }
 
+function applyBackendTrickStereo(mixL, mixR, bpm, trick, fx) {
+  if (!trick || trick === "none") return "none";
+  const frames = mixL.length;
+  const inter = new Float32Array(frames * 2);
+  for (let i = 0; i < frames; i++) {
+    inter[i * 2] = mixL[i];
+    inter[i * 2 + 1] = mixR[i];
+  }
+  const dsp = applyBackendDjTrick(inter, SAMPLE_RATE, bpm, trick, fx);
+  if (!dsp || !dsp.pcm) return "none";
+  for (let i = 0; i < frames; i++) {
+    mixL[i] = dsp.pcm[i * 2];
+    mixR[i] = dsp.pcm[i * 2 + 1];
+  }
+  return dsp.trick || trick;
+}
+
 function floatToWavBuffer(mixL, mixR) {
   const numFrames = mixL.length;
   const dataSize = numFrames * CHANNELS * 2;
@@ -248,8 +266,9 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   const tempoScale = Math.min(1.25, Math.max(0.8, Number(deck.tempoScale) || 1));
   const filterCutoff = Math.min(1, Math.max(0.1, Number(fx.filter) ?? 1));
   const fxMode = String(fx.mode || "none");
+  const requestedTrick = String(fx.trick || "none").toLowerCase();
 
-  const cacheKey = `${seedId}:${safeIndex}:${tempoScale.toFixed(2)}:${filterCutoff.toFixed(2)}:${fxMode}`;
+  const cacheKey = `${seedId}:${safeIndex}:${tempoScale.toFixed(2)}:${filterCutoff.toFixed(2)}:${fxMode}:${requestedTrick}`;
   if (chunkCache.has(cacheKey)) return chunkCache.get(cacheKey);
 
   const plan = buildArrangement(seedId);
@@ -260,12 +279,15 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   const hats = listWavFiles("drums/hats").map(decodeWav).filter(Boolean);
   const cowbells = listWavFiles("drums/cowbell").map(decodeWav).filter(Boolean);
 
-  const totalFrames = SAMPLE_RATE * CHUNK_SECONDS;
+  // Align chunk length to exact 16-step bar boundaries
+  const stepSec = plan.stepSec / tempoScale;
+  const barSec = stepSec * 16;
+  const barsInChunk = Math.max(1, Math.round(TARGET_CHUNK_SECONDS / barSec));
+  const stepsInChunk = barsInChunk * 16;
+  const totalFrames = Math.max(1, Math.round(stepsInChunk * stepSec * SAMPLE_RATE));
+
   const mixL = new Float32Array(totalFrames);
   const mixR = new Float32Array(totalFrames);
-
-  const stepSec = plan.stepSec / tempoScale;
-  const stepsInChunk = Math.max(1, Math.floor(CHUNK_SECONDS / stepSec));
   const startStep = safeIndex * stepsInChunk;
 
   for (let s = 0; s < stepsInChunk; s++) {
@@ -312,22 +334,31 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   }
 
   applyDjDsp(mixL, mixR, { filterCutoff, fxMode });
+  const resolvedTrick = applyBackendTrickStereo(mixL, mixR, plan.bpm * tempoScale, requestedTrick, fx);
 
-  const fadeFrames = Math.floor(SAMPLE_RATE * 0.015);
-  for (let i = 0; i < fadeFrames && i < totalFrames; i++) {
-    const gIn = i / fadeFrames;
-    const gOut = (totalFrames - 1 - i) / fadeFrames;
-    mixL[i] *= gIn;
-    mixR[i] *= gIn;
-    mixL[totalFrames - 1 - i] *= Math.max(0, gOut);
-    mixR[totalFrames - 1 - i] *= Math.max(0, gOut);
+  // Equal-power short fade only on track start / active transition trick
+  const fadeFrames = Math.min(totalFrames, Math.floor(SAMPLE_RATE * 0.016));
+  if (safeIndex === 0) {
+    for (let i = 0; i < fadeFrames; i++) {
+      const g = Math.sin((i / fadeFrames) * (Math.PI * 0.5));
+      mixL[i] *= g;
+      mixR[i] *= g;
+    }
+  }
+  if (resolvedTrick !== "none") {
+    for (let i = 0; i < fadeFrames; i++) {
+      const g = Math.cos((i / fadeFrames) * (Math.PI * 0.5));
+      const idx = totalFrames - 1 - i;
+      mixL[idx] *= g;
+      mixR[idx] *= g;
+    }
   }
 
   const wavBuf = floatToWavBuffer(mixL, mixR);
   const opusBuf = await encodeWavToOpus(wavBuf);
   const result = opusBuf
-    ? { buffer: opusBuf, mime: "audio/ogg" }
-    : { buffer: wavBuf, mime: "audio/wav" };
+    ? { buffer: opusBuf, mime: "audio/ogg", trick: resolvedTrick }
+    : { buffer: wavBuf, mime: "audio/wav", trick: resolvedTrick };
 
   cacheSet(cacheKey, result);
   return result;
