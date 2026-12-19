@@ -11,6 +11,10 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname)));
 
+app.get("/health", (req, res) => {
+  res.status(200).json({ ok: true, service: "chills-audio-api" });
+});
+
 app.post("/api/render-chunk", async (req, res) => {
   try {
     const {
@@ -24,17 +28,21 @@ app.post("/api/render-chunk", async (req, res) => {
       return res.status(400).json({ error: "seedId is required" });
     }
 
-    const plan = buildArrangement(seedId);
-    const rendered = await renderChunk(seedId, Number(chunkIndex) || 0, { fx, deck });
+    const safeIndex = Number.isInteger(Number(chunkIndex)) && Number(chunkIndex) >= 0
+      ? Number(chunkIndex)
+      : 0;
+
+    const plan = buildArrangement(seedId.trim());
+    const rendered = await renderChunk(plan.seedId, safeIndex, { fx, deck });
 
     res.setHeader("Content-Type", rendered.mime);
     res.setHeader("Cache-Control", "no-store");
-    res.setHeader("X-Track-Name", encodeURIComponent(plan.name || seedId));
+    res.setHeader("X-Track-Name", encodeURIComponent(plan.name || plan.seedId));
     res.setHeader("X-Track-Mode", plan.mode || "edm");
     res.setHeader("X-Track-Bpm", String(plan.bpm || 128));
-    res.setHeader("X-Chunk-Index", String(Number(chunkIndex) || 0));
+    res.setHeader("X-Chunk-Index", String(safeIndex));
 
-    return res.send(rendered.buffer);
+    return res.status(200).send(rendered.buffer);
   } catch (err) {
     console.error("render-chunk error:", err);
     return res.status(500).json({ error: "Failed to render audio chunk" });
