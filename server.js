@@ -37,17 +37,18 @@ app.post("/api/render-chunk", async (req, res) => {
       : 0;
 
     const plan = buildArrangement(seedId.trim());
-    const requestedTrick = typeof fx.trick === "string" ? fx.trick.toLowerCase() : "";
+    const safeFx = fx && typeof fx === "object" ? fx : {};
+    const safeDeck = deck && typeof deck === "object" ? deck : {};
+    const requestedTrick = typeof safeFx.trick === "string" ? safeFx.trick.toLowerCase() : "";
 
-    // Pick a random/deterministic backend DJ trick only on track start or explicit force
-    const activeTrick = (forceTrick || (safeIndex === 0 && Boolean(autoTrick)))
+    const activeTrick = (Boolean(forceTrick) || (safeIndex === 0 && Boolean(autoTrick)))
       ? pickRandomTrick(plan.seedId, safeIndex, requestedTrick)
       : "none";
     const nextTrick = pickRandomTrick(plan.seedId, safeIndex + 1);
 
     const rendered = await renderChunk(plan.seedId, safeIndex, {
-      fx: { ...fx, trick: activeTrick },
-      deck
+      fx: { ...safeFx, trick: activeTrick },
+      deck: safeDeck
     });
 
     const resolvedTrick = rendered.trick || activeTrick;

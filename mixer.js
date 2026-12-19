@@ -8,6 +8,8 @@ const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
 const TARGET_CHUNK_SECONDS = 6;
 const MAX_CACHE_ITEMS = 64;
+const MAX_WAV_CACHE_ITEMS = 128;
+const FFMPEG_TIMEOUT_MS = 15000;
 
 const SAMPLES_ROOT = path.join(__dirname, "sound-samples");
 const wavCache = new Map();
@@ -58,6 +60,15 @@ function listWavFiles(subDir) {
   return results;
 }
 
+function cacheWav(filePath, decoded) {
+  if (wavCache.has(filePath)) wavCache.delete(filePath);
+  wavCache.set(filePath, decoded);
+  if (wavCache.size > MAX_WAV_CACHE_ITEMS) {
+    const oldest = wavCache.keys().next().value;
+    wavCache.delete(oldest);
+  }
+}
+
 function decodeWav(filePath) {
   if (wavCache.has(filePath)) return wavCache.get(filePath);
   const buf = fs.readFileSync(filePath);
@@ -97,14 +108,15 @@ function decodeWav(filePath) {
 
   for (let i = 0; i < totalFrames; i++) {
     const base = dataOffset + i * 2 * numChannels;
+    if (base + 2 > buf.length) break;
     const l = buf.readInt16LE(base) / 32768;
-    const r = numChannels > 1 ? buf.readInt16LE(base + 2) / 32768 : l;
+    const r = numChannels > 1 && base + 4 <= buf.length ? buf.readInt16LE(base + 2) / 32768 : l;
     left[i] = l;
     right[i] = r;
   }
 
   const decoded = { left, right, sampleRate };
-  wavCache.set(filePath, decoded);
+  cacheWav(filePath, decoded);
   return decoded;
 }
 
@@ -147,11 +159,11 @@ function mixSynthTone(mixL, mixR, startFrame, durFrames, freq, gain = 0.14, pan 
   }
 }
 
-function applyDjDsp(mixL, mixR, { filterCutoff = 1, fxMode = "none" }) {
+function applyDjDsp(mixL, mixR, { filterCutoff = 1, fxMode = "none", stepSec = 0.125 }) {
   const totalFrames = mixL.length;
 
   if (fxMode === "echo") {
-    const delaySamples = Math.floor(SAMPLE_RATE * 0.375);
+    const delaySamples = Math.min(totalFrames - 1, Math.max(1, Math.round(stepSec * 6 * SAMPLE_RATE)));
     const feedback = 0.42;
     for (let i = delaySamples; i < totalFrames; i++) {
       mixL[i] += mixL[i - delaySamples] * feedback;
@@ -237,13 +249,26 @@ function encodeWavToOpus(wavBuffer) {
     ];
     const proc = spawn(bin, args);
     const chunks = [];
-    let failed = false;
+    let settled = false;
+
+    const finish = (buf) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(buf);
+    };
+
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch {}
+      finish(null);
+    }, FFMPEG_TIMEOUT_MS);
 
     proc.stdout.on("data", (d) => chunks.push(d));
-    proc.on("error", () => { failed = true; resolve(null); });
+    proc.stderr.on("data", () => {});
+    proc.on("error", () => finish(null));
     proc.on("close", (code) => {
-      if (failed || code !== 0 || !chunks.length) return resolve(null);
-      resolve(Buffer.concat(chunks));
+      if (code !== 0 || !chunks.length) return finish(null);
+      finish(Buffer.concat(chunks));
     });
     proc.stdin.on("error", () => {});
     proc.stdin.end(wavBuffer);
@@ -265,13 +290,13 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   const deck = (opts && opts.deck) || {};
   const tempoScale = Math.min(1.25, Math.max(0.8, Number(deck.tempoScale) || 1));
   const filterCutoff = Math.min(1, Math.max(0.1, Number(fx.filter) ?? 1));
-  const fxMode = String(fx.mode || "none");
+  const fxMode = String(fx.mode || "none").toLowerCase();
   const requestedTrick = String(fx.trick || "none").toLowerCase();
 
-  const cacheKey = `${seedId}:${safeIndex}:${tempoScale.toFixed(2)}:${filterCutoff.toFixed(2)}:${fxMode}:${requestedTrick}`;
+  const plan = buildArrangement(seedId);
+  const cacheKey = `${plan.seedId}:${safeIndex}:${tempoScale.toFixed(2)}:${filterCutoff.toFixed(2)}:${fxMode}:${requestedTrick}`;
   if (chunkCache.has(cacheKey)) return chunkCache.get(cacheKey);
 
-  const plan = buildArrangement(seedId);
   const rng = createSeededRng(`${plan.seedId}:${safeIndex}`);
 
   const kicks = listWavFiles("drums/kick").map(decodeWav).filter(Boolean);
@@ -279,7 +304,6 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
   const hats = listWavFiles("drums/hats").map(decodeWav).filter(Boolean);
   const cowbells = listWavFiles("drums/cowbell").map(decodeWav).filter(Boolean);
 
-  // Align chunk length to exact 16-step bar boundaries
   const stepSec = plan.stepSec / tempoScale;
   const barSec = stepSec * 16;
   const barsInChunk = Math.max(1, Math.round(TARGET_CHUNK_SECONDS / barSec));
@@ -333,10 +357,9 @@ async function renderChunk(seedId, chunkIndex = 0, opts = {}) {
     }
   }
 
-  applyDjDsp(mixL, mixR, { filterCutoff, fxMode });
+  applyDjDsp(mixL, mixR, { filterCutoff, fxMode, stepSec });
   const resolvedTrick = applyBackendTrickStereo(mixL, mixR, plan.bpm * tempoScale, requestedTrick, fx);
 
-  // Equal-power short fade only on track start / active transition trick
   const fadeFrames = Math.min(totalFrames, Math.floor(SAMPLE_RATE * 0.016));
   if (safeIndex === 0) {
     for (let i = 0; i < fadeFrames; i++) {
